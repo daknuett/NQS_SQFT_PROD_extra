@@ -1,0 +1,190 @@
+import os
+
+os.environ["OMP_NUM_THREADS"] = "1"
+os.environ["MKL_NUM_THREADS"] = "1"
+
+wildcard_constraints:
+    model_layout = r"C\d+(R|P)\d+E?",
+    n_samples = r"\d+",
+    steps = r"\d+",
+    ndof = r"\d+",
+    ainvsquared = r"\d+\.?\d*",
+    t_stop = r"\d+\.?\d*",
+    alpha = r"\d+\.?\d*",
+    malpha = r"-?\d+\.?\d*",
+    kmom = r"\d+",
+    bare_mass = r"-?\d+\.?\d*",
+    lbd = r"\d+\.?\d*",
+    boundary = r"\d+\.?\d*",
+    seed = r"\d+",
+    variant = r"warmup|nowarmup",
+
+MODULE_PATH = os.path.abspath("../lib")
+MPLSTYLE = os.path.abspath("../assets/notes.mplstyle")
+
+# Path scheme of 22_B.
+PARAMS = "{ndof}_{bare_mass}_{ainvsquared}_{lbd}/{model_layout}"
+POINT = PARAMS + "/{alpha}_{malpha}_{kmom}_{n_samples}_{boundary}"
+WARMUP = PARAMS + "/initial/{alpha}_{malpha}_{kmom}_{n_samples}_{boundary}"
+STAMP = "{t_stop}_{steps}_{seed}"
+
+THEORIES = {"free": (0.0555556, 0.0), "strong": (-0.2, 0.9)}
+# vacuum energy E_0 per bare_mass, from 22_B results/spectrum_restframe.json
+VACUUM_ENERGY = {"0.0555556": 5.2222, "-0.2": 4.9199}
+MODEL_LAYOUTS = ["C8R4E", "C8R4"]
+VARIANTS = ["warmup", "nowarmup"]
+SEEDS = range(1, 41)
+NDOF = 8
+N_SAMPLES = 500
+BOUNDARY = 10.0
+
+WARMUP_T_STOP = 0.425
+WARMUP_STEPS = 400
+T_STOP = 2.0
+STEPS = 200
+
+
+def point(bare_mass, lbd, model_layout):
+    return POINT.format(ndof=NDOF, bare_mass=bare_mass, ainvsquared=1.0, lbd=lbd, model_layout=model_layout,
+                        alpha=0.0, malpha=0.0, kmom=0, n_samples=N_SAMPLES, boundary=BOUNDARY)
+
+
+rule all:
+    input:
+        [f"plots/{point(bare_mass, lbd, model_layout)}/warmup_traces_{T_STOP}_{STEPS}.png"
+         for (bare_mass, lbd) in THEORIES.values() for model_layout in MODEL_LAYOUTS],
+
+
+ANSATZ_PARAMS = dict(activation = "tanh", envelope = 0.1)
+
+WARMUP_ITE_HYPER_PARAMETERS = dict(
+    svd_cut = 1e-5,
+    regulator = 1e-4,
+    save_every_t = 0.2,
+    restart_importance_sampling_every_t = 0.424,
+    sampling_rwr_sigma = .824,
+    sampling_rwr_sweeps = 7,
+    sampling_sigma_radial = .15,
+    sampling_trajs_equilibrate = 40,
+    ramp_start_bare_mass = 0.056,
+)
+
+WARMUP_ITE_HYPER_PARAMETERS_STRONG = dict(
+    WARMUP_ITE_HYPER_PARAMETERS,
+    restart_importance_sampling_every_t = 0.1,
+    sampling_rwr_sigma = .27,
+    sampling_rwr_sweeps = 18,
+    sampling_sigma_radial = 1.6,
+    sampling_trajs_equilibrate = 60,
+)
+
+MAIN_ITE_HYPER_PARAMETERS = dict(
+    svd_cut = 1e-5,
+    regulator = 1e-4,
+    save_every_t = 0.5,
+    esubtract_dampening = 0.01,
+    restart_importance_sampling_every_t = 0.1,
+    sampling_hmc_delta = 1.4e-1,
+    sampling_hmc_steps = 6,
+    sampling_rwr_sigma = .54,
+    sampling_rwr_sweeps = 18,
+    sampling_sigma_radial = 1.6,
+    sampling_trajs_equilibrate = 60,
+    sampling_trajs_decorr = 4,
+)
+
+
+rule warmup:
+    wildcard_constraints:
+        bare_mass = r"\d+\.?\d*",
+    params:
+        module_path = MODULE_PATH,
+        **ANSATZ_PARAMS,
+        **WARMUP_ITE_HYPER_PARAMETERS,
+    output:
+        f"data/{WARMUP}/models/model_{STAMP}.pt",
+        f"data/{WARMUP}/energy/energy_{STAMP}.npy",
+        f"data/{WARMUP}/manifold_error/mfe_{STAMP}.npy",
+        f"data/{WARMUP}/extra/acceptance_rate_{STAMP}.npy",
+        f"data/{WARMUP}/extra/sample_spaces_{STAMP}.npy",
+    script:
+        "scripts/01_warmup.py"
+
+
+# Same script, retuned sampler for the strong theory (m_b^2 < 0).
+rule warmup_strong:
+    wildcard_constraints:
+        bare_mass = r"-\d+\.?\d*",
+    params:
+        module_path = MODULE_PATH,
+        **ANSATZ_PARAMS,
+        **WARMUP_ITE_HYPER_PARAMETERS_STRONG,
+    output:
+        f"data/{WARMUP}/models/model_{STAMP}.pt",
+        f"data/{WARMUP}/energy/energy_{STAMP}.npy",
+        f"data/{WARMUP}/manifold_error/mfe_{STAMP}.npy",
+        f"data/{WARMUP}/extra/acceptance_rate_{STAMP}.npy",
+        f"data/{WARMUP}/extra/sample_spaces_{STAMP}.npy",
+    script:
+        "scripts/01_warmup.py"
+
+
+ITE_OUTPUT = [
+    f"data/{POINT}/{{variant}}/models/model_{STAMP}.pt",
+    f"data/{POINT}/{{variant}}/energy/energy_{STAMP}.npy",
+    f"data/{POINT}/{{variant}}/manifold_error/mfe_{STAMP}.npy",
+    f"data/{POINT}/{{variant}}/extra/esubtract_{STAMP}.npy",
+    f"data/{POINT}/{{variant}}/extra/crashed_at_{STAMP}.npy",
+]
+
+
+rule ite_after_warmup:
+    wildcard_constraints:
+        variant = "warmup",
+    params:
+        module_path = MODULE_PATH,
+        **ANSATZ_PARAMS,
+        **MAIN_ITE_HYPER_PARAMETERS,
+    input:
+        f"data/{WARMUP}/models/model_{WARMUP_T_STOP}_{WARMUP_STEPS}_{{seed}}.pt",
+    output:
+        ITE_OUTPUT,
+    script:
+        "scripts/02_ite_APNL.py"
+
+
+rule ite_from_random:
+    wildcard_constraints:
+        variant = "nowarmup",
+    params:
+        module_path = MODULE_PATH,
+        **ANSATZ_PARAMS,
+        **MAIN_ITE_HYPER_PARAMETERS,
+    output:
+        ITE_OUTPUT,
+    script:
+        "scripts/02_ite_APNL.py"
+
+
+def plot_traces_input(wildcards):
+    p = POINT.format(**dict(wildcards.items()))
+    stamps = [f"{wildcards.t_stop}_{wildcards.steps}_{seed}" for seed in SEEDS]
+    return {
+        "energy": [f"data/{p}/{v}/energy/energy_{stamp}.npy" for v in VARIANTS for stamp in stamps],
+        "mfe": [f"data/{p}/{v}/manifold_error/mfe_{stamp}.npy" for v in VARIANTS for stamp in stamps],
+        "crashed_at": [f"data/{p}/{v}/extra/crashed_at_{stamp}.npy" for v in VARIANTS for stamp in stamps],
+    }
+
+
+rule plot_warmup_traces:
+    params:
+        mplstyle = MPLSTYLE,
+        variants = VARIANTS,
+        n_seeds = len(SEEDS),
+        e_0 = lambda wildcards: VACUUM_ENERGY[wildcards.bare_mass],
+    input:
+        unpack(plot_traces_input),
+    output:
+        f"plots/{POINT}/warmup_traces_{{t_stop}}_{{steps}}.png",
+    script:
+        "scripts/03_plot_traces.py"

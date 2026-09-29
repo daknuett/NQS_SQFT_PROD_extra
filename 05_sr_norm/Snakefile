@@ -1,0 +1,73 @@
+import os
+
+os.environ["OMP_NUM_THREADS"] = "1"
+os.environ["MKL_NUM_THREADS"] = "1"
+
+wildcard_constraints:
+    model_layout = r"C\d+R\d+E?",
+    seed = r"\d+",
+    method = r"baseline|centered",
+
+MODULE_PATH = os.path.abspath("../lib")
+MPLSTYLE = os.path.abspath("../assets/notes.mplstyle")
+
+MODEL_LAYOUTS = ["C8R4E", "C8R4"]
+METHODS = ["baseline", "centered"]
+SEEDS = range(1, 13)
+STEPS = 100
+SWEEP_STEPS = 20
+DELTA_OFFSETS = [-2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0]
+
+
+rule all:
+    input:
+        "plots_publication/sr_norm.pdf",
+        expand("plots/{model_layout}/norm_preservation_{seed}.pdf", model_layout=MODEL_LAYOUTS, seed=SEEDS),
+
+
+rule norm_preservation:
+    params:
+        module_path = MODULE_PATH,
+        steps = STEPS,
+        sweep_steps = SWEEP_STEPS,
+        delta_offsets = DELTA_OFFSETS,
+    input:
+        "data/checkpoints/{model_layout}/model_2.0_200_{seed}.pt",
+    output:
+        norm_ratio = "data/{model_layout}/{method}/norm_ratio_{seed}.npy",
+        energy = "data/{model_layout}/{method}/energy_{seed}.npy",
+        sweep_norm_ratio = "data/{model_layout}/{method}/sweep_norm_ratio_{seed}.npy",
+    script:
+        "scripts/norm_preservation.py"
+
+
+rule plot_norm_preservation:
+    params:
+        mplstyle = MPLSTYLE,
+        methods = METHODS,
+        delta_offsets = DELTA_OFFSETS,
+    input:
+        norm_ratio = expand("data/{{model_layout}}/{method}/norm_ratio_{{seed}}.npy", method=METHODS),
+        energy = expand("data/{{model_layout}}/{method}/energy_{{seed}}.npy", method=METHODS),
+        sweep_norm_ratio = expand("data/{{model_layout}}/{method}/sweep_norm_ratio_{{seed}}.npy", method=METHODS),
+    output:
+        "plots/{model_layout}/norm_preservation_{seed}.pdf",
+    script:
+        "scripts/plot_norm_preservation.py"
+
+
+rule plot_sr_norm_seeds:
+    params:
+        mplstyle = MPLSTYLE,
+        # model_layouts = MODEL_LAYOUTS,
+        model_layouts = ["C8R4E"],
+        methods = METHODS,
+        n_seeds = len(SEEDS),
+        delta = 0.01,   # DELTA of scripts/norm_preservation.py
+    input:
+        # norm_ratio = expand("data/{model_layout}/{method}/norm_ratio_{seed}.npy", model_layout=MODEL_LAYOUTS, method=METHODS, seed=SEEDS),
+        norm_ratio = expand("data/{model_layout}/{method}/norm_ratio_{seed}.npy", model_layout=["C8R4E"], method=METHODS, seed=SEEDS),
+    output:
+        "plots_publication/sr_norm.pdf",
+    script:
+        "scripts/plot_sr_norm_seeds.py"

@@ -1,0 +1,157 @@
+import os
+
+os.environ["OMP_NUM_THREADS"] = "1"
+os.environ["MKL_NUM_THREADS"] = "1"
+
+wildcard_constraints:
+    model_layout = r"C\d+(R|P)\d+E?",
+    n_samples = r"\d+",
+    steps = r"\d+",
+    ndof = r"\d+",
+    ainvsquared = r"\d+\.?\d*",
+    t_stop = r"\d+\.?\d*",
+    alpha = r"\d+\.?\d*",
+    malpha = r"-?\d+\.?\d*",
+    kmom = r"\d+",
+    bare_mass = r"-?\d+\.?\d*",
+    lbd = r"\d+\.?\d*",
+    boundary = r"\d+\.?\d*",
+    seed = r"\d+",
+    analysis_mcmc_method = r"HMCR|RWR",
+
+MODULE_PATH = os.path.abspath("../lib")
+MPLSTYLE = os.path.abspath("../assets/notes.mplstyle")
+
+# Path scheme of 22_B.
+PARAMS = "{ndof}_{bare_mass}_{ainvsquared}_{lbd}/{model_layout}"
+POINT = PARAMS + "/{alpha}_{malpha}_{kmom}_{n_samples}_{boundary}"
+WARMUP = PARAMS + "/initial/{alpha}_{malpha}_{kmom}_{n_samples}_{boundary}"
+STAMP = "{t_stop}_{steps}_{seed}"
+
+MODEL_LAYOUTS = ["C8R4E", "C8R4"]
+NDOFS = [8, 16, 32]
+ANALYSIS_MCMC_METHODS = ["HMCR", "RWR"]
+DISTRIBUTIONS = ["autocorr", "autocorr_born"]     # p_H, p_Born
+SEEDS = range(1, 9)
+N_SAMPLES = 500
+BOUNDARY = 10.0
+
+WARMUP_T_STOP = 0.425
+WARMUP_STEPS = 400
+
+
+rule all:
+    input:
+        expand("plots_publication/ess_volume_scaling_{model_layout}.pdf", model_layout=MODEL_LAYOUTS),
+
+
+ANSATZ_PARAMS = dict(activation = "tanh", envelope = 0.1)
+
+WARMUP_ITE_HYPER_PARAMETERS = dict(
+    svd_cut = 1e-5,
+    regulator = 1e-4,
+    save_every_t = 0.2,
+    restart_importance_sampling_every_t = 0.424,
+    sampling_rwr_sigma = .824,
+    sampling_rwr_sweeps = 7,
+    sampling_sigma_radial = .15,
+    sampling_trajs_equilibrate = 40,
+    ramp_start_bare_mass = 0.056,
+)
+
+WARMUP_ITE_HYPER_PARAMETERS_STRONG = dict(
+    WARMUP_ITE_HYPER_PARAMETERS,
+    restart_importance_sampling_every_t = 0.1,
+    sampling_rwr_sigma = .27,
+    sampling_rwr_sweeps = 18,
+    sampling_sigma_radial = 1.6,
+    sampling_trajs_equilibrate = 60,
+)
+
+rule warmup:
+    wildcard_constraints:
+        bare_mass = r"\d+\.?\d*",
+    params:
+        module_path = MODULE_PATH,
+        **ANSATZ_PARAMS,
+        **WARMUP_ITE_HYPER_PARAMETERS,
+    output:
+        f"data/{WARMUP}/models/model_{STAMP}.pt",
+        f"data/{WARMUP}/energy/energy_{STAMP}.npy",
+        f"data/{WARMUP}/manifold_error/mfe_{STAMP}.npy",
+        f"data/{WARMUP}/extra/acceptance_rate_{STAMP}.npy",
+        f"data/{WARMUP}/extra/sample_spaces_{STAMP}.npy",
+    script:
+        "scripts/01_warmup.py"
+
+
+# Same script, retuned sampler for the strong theory (m_b^2 < 0).
+rule warmup_strong:
+    wildcard_constraints:
+        bare_mass = r"-\d+\.?\d*",
+    params:
+        module_path = MODULE_PATH,
+        **ANSATZ_PARAMS,
+        **WARMUP_ITE_HYPER_PARAMETERS_STRONG,
+    output:
+        f"data/{WARMUP}/models/model_{STAMP}.pt",
+        f"data/{WARMUP}/energy/energy_{STAMP}.npy",
+        f"data/{WARMUP}/manifold_error/mfe_{STAMP}.npy",
+        f"data/{WARMUP}/extra/acceptance_rate_{STAMP}.npy",
+        f"data/{WARMUP}/extra/sample_spaces_{STAMP}.npy",
+    script:
+        "scripts/01_warmup.py"
+
+
+AUTOCORRELATION_PARAMS = dict(
+    module_path = MODULE_PATH,
+    n_draws = 1000,
+    sampling_hmc_delta = 1.2e-1,
+    sampling_hmc_steps = 6,
+    sampling_rwr_sigma = .54,
+    sampling_rwr_sweeps = 18,
+    sampling_sigma_radial = 1.6,
+    sampling_trajs_equilibrate = 100,
+)
+
+
+rule autocorrelation:
+    params:
+        **AUTOCORRELATION_PARAMS,
+    input:
+        f"data/{WARMUP}/models/model_{STAMP}.pt",
+    output:
+        f"data/{WARMUP}/analysis/{{analysis_mcmc_method}}/autocorr/chains_{STAMP}.pt",
+        f"data/{WARMUP}/analysis/{{analysis_mcmc_method}}/autocorr/tauint_{STAMP}.npz",
+        f"data/{WARMUP}/analysis/{{analysis_mcmc_method}}/autocorr/ess_{STAMP}.npz",
+    script:
+        "scripts/02_autocorrelation.py"
+
+
+rule autocorrelation_born:
+    params:
+        **AUTOCORRELATION_PARAMS,
+    input:
+        f"data/{WARMUP}/models/model_{STAMP}.pt",
+    output:
+        f"data/{WARMUP}/analysis/{{analysis_mcmc_method}}/autocorr_born/chains_{STAMP}.pt",
+        f"data/{WARMUP}/analysis/{{analysis_mcmc_method}}/autocorr_born/tauint_{STAMP}.npz",
+        f"data/{WARMUP}/analysis/{{analysis_mcmc_method}}/autocorr_born/ess_{STAMP}.npz",
+    script:
+        "scripts/02_autocorrelation_born.py"
+
+
+rule plot_ess_volume_scaling:
+    params:
+        mplstyle = MPLSTYLE,
+        ndofs = NDOFS,
+        analysis_mcmc_methods = ANALYSIS_MCMC_METHODS,
+        distributions = DISTRIBUTIONS,
+        n_seeds = len(SEEDS),
+    input:
+        [f"data/{ndof}_0.0555556_1.0_0.0/{{model_layout}}/initial/0.0_0.0_0_{N_SAMPLES}_{BOUNDARY}/analysis/{method}/{distribution}/ess_{WARMUP_T_STOP}_{WARMUP_STEPS}_{seed}.npz"
+         for method in ANALYSIS_MCMC_METHODS for distribution in DISTRIBUTIONS for ndof in NDOFS for seed in SEEDS],
+    output:
+        "plots_publication/ess_volume_scaling_{model_layout}.pdf",
+    script:
+        "scripts/03_plot_ess_volume_scaling.py"
